@@ -1,0 +1,435 @@
+<title>Home Galaxy</title>
+<style>
+  :root{
+    --bg: #000003;
+    --accent: 150 200 255;
+    --text-dim: rgba(160, 205, 255, 0.5);
+    --text-bright: rgba(196, 222, 255, 0.85);
+  }
+
+  html, body{ height: 100%; }
+
+  body{
+    margin: 0;
+    background: var(--bg);
+    color: var(--text-dim);
+    font-family: 'Space Mono', ui-monospace, 'SFMono-Regular', Consolas, monospace;
+    overflow: hidden;
+    cursor: grab;
+  }
+
+  body.dragging{ cursor: grabbing; }
+
+  canvas#sky{
+    position: fixed;
+    inset: 0;
+    display: block;
+    touch-action: none;
+  }
+
+  .corner{
+    position: fixed;
+    padding: 16px;
+    font-size: 10.5px;
+    letter-spacing: 0.14em;
+    text-transform: uppercase;
+    line-height: 1.7;
+    pointer-events: none;
+    z-index: 2;
+    text-shadow: 0 0 12px rgba(0,0,0,0.9);
+  }
+
+  .corner .label-main{
+    color: var(--text-bright);
+    font-size: 12px;
+  }
+
+  .corner .label-sub{
+    color: var(--text-dim);
+  }
+
+  .corner .value{
+    color: rgb(var(--accent));
+    font-variant-numeric: tabular-nums;
+  }
+
+  .top-left{
+    top: 0;
+    left: 0;
+    padding-top: calc(16px + env(safe-area-inset-top, 0px));
+    padding-left: calc(16px + env(safe-area-inset-left, 0px));
+  }
+
+  .top-right{
+    top: 0;
+    right: 0;
+    text-align: right;
+    padding-top: calc(16px + env(safe-area-inset-top, 0px));
+    padding-right: calc(16px + env(safe-area-inset-right, 0px));
+    pointer-events: auto;
+  }
+
+  .bottom-left{
+    bottom: 0;
+    left: 0;
+    padding-bottom: calc(16px + env(safe-area-inset-bottom, 0px));
+    padding-left: calc(16px + env(safe-area-inset-left, 0px));
+  }
+
+  .bottom-right{
+    bottom: 0;
+    right: 0;
+    text-align: right;
+    padding-bottom: calc(16px + env(safe-area-inset-bottom, 0px));
+    padding-right: calc(16px + env(safe-area-inset-right, 0px));
+    animation: hint-fade 1s ease 6s forwards;
+  }
+
+  @keyframes hint-fade{
+    to{ opacity: 0.3; }
+  }
+
+  .star-slider{
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    justify-content: flex-end;
+  }
+
+  .star-slider input[type="range"]{
+    width: 130px;
+    accent-color: rgb(var(--accent));
+    cursor: pointer;
+  }
+
+  @media (max-width: 480px){
+    .corner{ font-size: 9px; padding: 12px; }
+    .corner .label-main{ font-size: 10.5px; }
+    .star-slider input[type="range"]{ width: 90px; }
+  }
+
+  @media (prefers-reduced-motion: reduce){
+    .bottom-right{ animation: none; opacity: 0.55; }
+  }
+</style>
+
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Space+Mono:wght@400;700&display=swap" rel="stylesheet">
+
+<canvas id="sky"></canvas>
+
+<div class="corner top-left">
+  <div class="label-main">HOME GALAXY</div>
+  <div class="label-sub">TYPE SBC &middot; BARRED SPIRAL</div>
+</div>
+
+<div class="corner top-right">
+  <div class="label-sub star-slider">
+    <label for="count-slider">STARS <span class="value" id="count-readout">4000</span></label>
+    <input type="range" id="count-slider" min="500" max="15000" step="500" value="4000">
+  </div>
+</div>
+
+<div class="corner bottom-left">
+  <div class="label-sub">STARS RENDERED <span class="value" id="star-count">0</span></div>
+  <div class="label-sub">AZ <span class="value" id="hud-az">000</span>&deg; &middot; EL <span class="value" id="hud-el">00</span>&deg;</div>
+</div>
+
+<div class="corner bottom-right" id="hint">
+  <div class="label-sub" id="hint-text">DRAG TO ORBIT &middot; SCROLL TO ZOOM</div>
+</div>
+
+<script>
+(function(){
+  var canvas = document.getElementById('sky');
+  var ctx = canvas.getContext('2d');
+  var reduceMotion = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  var isTouch = 'ontouchstart' in window;
+  document.getElementById('hint-text').textContent = isTouch ? 'DRAG TO ORBIT · PINCH TO ZOOM' : 'DRAG TO ORBIT · SCROLL TO ZOOM';
+
+  var W = 0, H = 0, DPR = Math.min(window.devicePixelRatio || 1, 2);
+  var focal = 0;
+
+  function rand(a, b){ return a + Math.random() * (b - a); }
+  function clamp(v, a, b){ return Math.max(a, Math.min(b, v)); }
+  function gaussian(){
+    var u = 0, v = 0;
+    while (u === 0) u = Math.random();
+    while (v === 0) v = Math.random();
+    return Math.sqrt(-2 * Math.log(u)) * Math.cos(2 * Math.PI * v);
+  }
+
+  var TEMP_STOPS = [
+    { t: 0.00, c: [255, 130, 100] },
+    { t: 0.28, c: [255, 205, 140] },
+    { t: 0.52, c: [255, 248, 235] },
+    { t: 0.75, c: [210, 226, 255] },
+    { t: 1.00, c: [150, 190, 255] }
+  ];
+  function tempColor(temp){
+    temp = clamp(temp, 0, 1);
+    for (var i = 0; i < TEMP_STOPS.length - 1; i++){
+      var a = TEMP_STOPS[i], b = TEMP_STOPS[i + 1];
+      if (temp >= a.t && temp <= b.t){
+        var f = (temp - a.t) / (b.t - a.t);
+        var r = clamp(Math.round(a.c[0] + (b.c[0] - a.c[0]) * f) + Math.round(gaussian() * 6), 0, 255);
+        var g = clamp(Math.round(a.c[1] + (b.c[1] - a.c[1]) * f) + Math.round(gaussian() * 6), 0, 255);
+        var bch = clamp(Math.round(a.c[2] + (b.c[2] - a.c[2]) * f) + Math.round(gaussian() * 6), 0, 255);
+        return r + ' ' + g + ' ' + bch;
+      }
+    }
+    return '255 250 240';
+  }
+
+  var stars = [];
+  var R_MAX = 900;
+  var ARMS = 3;
+  var TWIST = 3.4;
+  var CORE_R = 140;
+  var OMEGA0 = 0.16;
+  var BULGE_FRACTION = 0.18;
+
+  function angularVelocity(r){
+    return OMEGA0 * (R_MAX * 0.12) / (r + R_MAX * 0.12);
+  }
+
+  function buildGalaxy(total){
+    var nBulge = Math.round(total * BULGE_FRACTION);
+    var nDisk = total - nBulge;
+    stars = [];
+
+    for (var i = 0; i < nDisk; i++){
+      var arm = i % ARMS;
+      var baseAngle = (arm / ARMS) * Math.PI * 2;
+      var rNorm = Math.pow(Math.random(), 2.3);
+      var r = rNorm * R_MAX;
+      var angle = baseAngle + rNorm * TWIST + gaussian() * 0.22;
+      var armWidth = 40 + rNorm * 70;
+      var rr = Math.max(6, r + gaussian() * armWidth * 0.5);
+      var thickness = 55 * (1 - rNorm) + 6;
+      var y = gaussian() * thickness * 0.4;
+      var temp = clamp(gaussian() * 0.24 + (rNorm < 0.18 ? 0.32 : 0.55), 0, 1);
+
+      stars.push({
+        rPlane: rr, angle0: angle, y: y,
+        size: rand(0.7, 1.5) + (1 - rNorm) * 1.6,
+        color: tempColor(temp),
+        bright: false,
+        spikeArms: Math.random() < 0.25 ? 3 : 2,
+        spikeRot: rand(0, Math.PI / 2),
+        phase: rand(0, Math.PI * 2),
+        speed: rand(0.4, 1.5),
+        twinkleAmp: rand(0.1, 0.34)
+      });
+    }
+
+    var bulge = [];
+    for (var j = 0; j < nBulge; j++){
+      var rB = CORE_R * Math.pow(Math.random(), 1.8);
+      var thetaS = Math.random() * Math.PI * 2;
+      var phiS = Math.acos(2 * Math.random() - 1);
+      var by = rB * Math.cos(phiS) * 0.55;
+      var temp2 = clamp(gaussian() * 0.2 + 0.3, 0, 1);
+
+      bulge.push({
+        rPlane: rB, angle0: thetaS, y: by,
+        size: rand(1.1, 2.7),
+        color: tempColor(temp2),
+        bright: false,
+        spikeArms: Math.random() < 0.25 ? 3 : 2,
+        spikeRot: rand(0, Math.PI / 2),
+        phase: rand(0, Math.PI * 2),
+        speed: rand(0.3, 1.1),
+        twinkleAmp: rand(0.1, 0.34)
+      });
+    }
+
+    stars = stars.concat(bulge);
+    stars.sort(function(a, b){ return b.size - a.size; });
+    var brightCount = Math.round(stars.length * 0.022);
+    for (var k = 0; k < brightCount; k++) stars[k].bright = true;
+
+    document.getElementById('star-count').textContent = stars.length;
+  }
+
+  function resize(){
+    W = window.innerWidth;
+    H = window.innerHeight;
+    canvas.width = W * DPR;
+    canvas.height = H * DPR;
+    canvas.style.width = W + 'px';
+    canvas.style.height = H + 'px';
+    ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+    focal = Math.min(W, H) * 0.9;
+  }
+
+  var theta = 0.5, phi = 0.32;
+  var dist = 1500, MIN_DIST = 260, MAX_DIST = 2700;
+  var velTheta = 0.0011;
+  var AUTO_ROTATE = 0.0011;
+  var dragging = false;
+  var lastX = 0, lastY = 0;
+
+  function onDown(x, y){
+    dragging = true;
+    lastX = x; lastY = y;
+    document.body.classList.add('dragging');
+  }
+  function onMove(x, y){
+    if (!dragging) return;
+    var dx = x - lastX, dy = y - lastY;
+    var dtheta = -dx * 0.0062;
+    var dphi = -dy * 0.0062;
+    theta += dtheta;
+    phi = clamp(phi + dphi, -1.45, 1.45);
+    velTheta = dtheta;
+    lastX = x; lastY = y;
+  }
+  function onUp(){
+    dragging = false;
+    document.body.classList.remove('dragging');
+  }
+
+  canvas.addEventListener('pointerdown', function(e){ onDown(e.clientX, e.clientY); });
+  window.addEventListener('pointermove', function(e){ onMove(e.clientX, e.clientY); });
+  window.addEventListener('pointerup', onUp);
+  window.addEventListener('pointercancel', onUp);
+
+  window.addEventListener('wheel', function(e){
+    dist = clamp(dist + e.deltaY * dist * 0.0012, MIN_DIST, MAX_DIST);
+  }, { passive: true });
+
+  var lastPinchDist = null;
+  window.addEventListener('touchmove', function(e){
+    if (e.touches.length === 2){
+      var t0 = e.touches[0], t1 = e.touches[1];
+      var pd = Math.hypot(t1.clientX - t0.clientX, t1.clientY - t0.clientY);
+      if (lastPinchDist != null){
+        dist = clamp(dist - (pd - lastPinchDist) * 2.2, MIN_DIST, MAX_DIST);
+      }
+      lastPinchDist = pd;
+    }
+  }, { passive: true });
+  window.addEventListener('touchend', function(e){
+    if (e.touches.length < 2) lastPinchDist = null;
+  });
+
+  var countSlider = document.getElementById('count-slider');
+  var countReadout = document.getElementById('count-readout');
+  countSlider.addEventListener('input', function(){
+    countReadout.textContent = countSlider.value;
+    buildGalaxy(parseInt(countSlider.value, 10));
+  });
+
+  function starColor(colorStr, a){ return 'rgb(' + colorStr + ' / ' + a + ')'; }
+
+  function project(x, y, z, cosT, sinT, cosP, sinP, cx, cy){
+    var rx1 = x * cosT - z * sinT;
+    var rz1 = x * sinT + z * cosT;
+    var ry = y * cosP - rz1 * sinP;
+    var rz = y * sinP + rz1 * cosP;
+    var finalZ = rz + dist;
+    if (finalZ <= 1) return null;
+    var scale = focal / finalZ;
+    return { x: cx + rx1 * scale, y: cy - ry * scale, scale: scale };
+  }
+
+  function drawSpike(sx, sy, size, alpha, colorStr, arms, rot){
+    var len = size * 6.5;
+    ctx.save();
+    ctx.translate(sx, sy);
+    ctx.rotate(rot);
+
+    ctx.beginPath();
+    ctx.fillStyle = starColor(colorStr, alpha);
+    ctx.arc(0, 0, size * 0.65, 0, Math.PI * 2);
+    ctx.fill();
+
+    function spikeLine(angle, length, w){
+      var g = ctx.createLinearGradient(0, 0, Math.cos(angle) * length, Math.sin(angle) * length);
+      g.addColorStop(0, starColor(colorStr, alpha));
+      g.addColorStop(1, starColor(colorStr, 0));
+      ctx.strokeStyle = g;
+      ctx.lineWidth = w;
+      ctx.beginPath();
+      ctx.moveTo(-Math.cos(angle) * length, -Math.sin(angle) * length);
+      ctx.lineTo(Math.cos(angle) * length, Math.sin(angle) * length);
+      ctx.stroke();
+    }
+
+    var mainW = Math.max(0.5, size * 0.26);
+    for (var a = 0; a < arms; a++){
+      var ang = (a / arms) * Math.PI;
+      spikeLine(ang, len, mainW);
+    }
+    if (arms === 2){
+      spikeLine(Math.PI / 4, len * 0.4, mainW * 0.6);
+      spikeLine(-Math.PI / 4, len * 0.4, mainW * 0.6);
+    }
+    ctx.restore();
+  }
+
+  var startTime = performance.now();
+  var lastT = 0;
+
+  function frame(now){
+    var t = (now - startTime) / 1000;
+    var dt = Math.min(0.05, t - lastT);
+    lastT = t;
+
+    if (!dragging){
+      theta += velTheta;
+      velTheta *= 0.94;
+      if (!reduceMotion) velTheta += (AUTO_ROTATE - velTheta) * 0.01;
+    }
+
+    var cosT = Math.cos(theta), sinT = Math.sin(theta);
+    var cosP = Math.cos(phi), sinP = Math.sin(phi);
+
+    ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+    ctx.fillStyle = '#000003';
+    ctx.fillRect(0, 0, W, H);
+
+    var cx = W / 2, cy = H / 2;
+    var spin = reduceMotion ? 0 : t;
+
+    for (var i = 0; i < stars.length; i++){
+      var s = stars[i];
+      var curAngle = s.angle0 + angularVelocity(s.rPlane) * spin;
+      var x = s.rPlane * Math.cos(curAngle);
+      var z = s.rPlane * Math.sin(curAngle);
+
+      var p = project(x, s.y, z, cosT, sinT, cosP, sinP, cx, cy);
+      if (!p) continue;
+      if (p.x < -40 || p.x > W + 40 || p.y < -40 || p.y > H + 40) continue;
+
+      var twinkle = reduceMotion ? 0 : Math.sin(t * s.speed + s.phase) * s.twinkleAmp;
+      var size = s.size * p.scale * (1 + twinkle * 0.12);
+      if (size < 0.15) continue;
+      var alpha = clamp(0.72 + twinkle, 0.05, 1);
+
+      if (s.bright && size > 0.8){
+        drawSpike(p.x, p.y, size, alpha, s.color, s.spikeArms, s.spikeRot);
+      } else {
+        ctx.beginPath();
+        ctx.fillStyle = starColor(s.color, alpha);
+        ctx.arc(p.x, p.y, Math.max(0.35, size * 0.55), 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+
+    var az = Math.round(((theta * 180 / Math.PI) % 360 + 360) % 360);
+    var el = Math.round(phi * 180 / Math.PI);
+    document.getElementById('hud-az').textContent = String(az).padStart(3, '0');
+    document.getElementById('hud-el').textContent = (el >= 0 ? '+' : '') + el;
+
+    requestAnimationFrame(frame);
+  }
+
+  resize();
+  buildGalaxy(parseInt(countSlider.value, 10));
+  window.addEventListener('resize', resize);
+  requestAnimationFrame(frame);
+})();
+</script>
